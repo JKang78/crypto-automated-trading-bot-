@@ -52,13 +52,19 @@ overrides, but the latest portfolio test produced lower ending equity.
 To test safely, run the workflow manually with `dry_run=true` — it runs the full
 logic without placing real orders.
 
-### Daily Telegram Portfolio Report
+### Telegram trade alerts and weekly portfolio report
 
 File: `daily_portfolio_report.py`
 
 Workflow: `.github/workflows/daily-portfolio-report.yml`
 
-Runs every day at 09:00 Asia/Seoul and sends a Telegram portfolio update.
+The portfolio update is scheduled for Mondays at 09:00 in Tokyo and Seoul
+(00:00 UTC). The original file names still work for manual runs.
+
+The live trader sends one Telegram alert per scan with confirmed Kraken
+fills. Routine scans, skipped orders, failures and dry runs stay in the
+workflow logs. If Kraken cannot confirm a fill during that scan, the bot
+logs the verification issue and omits that fill from the alert.
 
 ### Manual Workflows
 
@@ -115,7 +121,7 @@ gh workflow run ml-live-trade.yml \
   -f strategy=v2
 ```
 
-Run the daily portfolio report manually:
+To send an extra portfolio report manually, run
 
 ```bash
 gh workflow run daily-portfolio-report.yml \

@@ -1,5 +1,5 @@
 """
-Read-only daily Kraken portfolio report sent to Telegram.
+Read-only weekly Kraken portfolio report sent to Telegram.
 
 This script does not place, cancel, or modify orders. It reads account balance,
 trade balance, open positions, and open orders, then sends a concise summary to
@@ -395,7 +395,7 @@ def build_report(config: Config, kraken: KrakenClient) -> tuple[str, dict]:
         market = ["- No tracked market prices available"]
 
     message_lines = [
-        "<b>Daily Portfolio Update</b>",
+        "<b>Weekly Portfolio Update</b>",
         "",
         *html_section("Account", account_rows),
         *html_section("Open Kraken Margin Positions", pos_rows),

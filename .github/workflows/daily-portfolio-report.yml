@@ -1,9 +1,9 @@
-name: Daily Portfolio Telegram Report
+name: Weekly Portfolio Telegram Report
 
 on:
   schedule:
-    # 00:00 UTC = 09:00 Asia/Seoul.
-    - cron: '0 0 * * *'
+    # Mondays at 00:00 UTC = 09:00 in Tokyo and Seoul.
+    - cron: '0 0 * * 1'
   workflow_dispatch:
 
 concurrency:
@@ -39,7 +39,7 @@ jobs:
         restore-keys: |
           ml-live-state-
 
-    - name: Send daily portfolio report
+    - name: Send weekly portfolio report
       env:
         KRAKEN_API_KEY: ${{ secrets.KRAKEN_API_KEY }}
         KRAKEN_API_SECRET: ${{ secrets.KRAKEN_API_SECRET }}
@@ -51,6 +51,6 @@ jobs:
         PORTFOLIO_REPORT_SEND_TELEGRAM: 'true'
         PORTFOLIO_REPORT_PRINT_STDOUT: 'false'
       run: |
-        echo "Sending daily portfolio Telegram report"
+        echo "Sending weekly portfolio Telegram report"
         echo "Date: $(date)"
         python daily_portfolio_report.py

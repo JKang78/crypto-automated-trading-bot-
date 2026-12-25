@@ -23,7 +23,9 @@ This is separate from the old swing bot, which should be disabled so the two do
 not fight over the same Kraken account.
 """
 
+import math
 import os
+from html import escape
 import json
 import time
 from datetime import timedelta
@@ -328,7 +330,7 @@ def pair_is_live_open(pair: str, open_pairs: set[str]) -> bool:
 
 def enter_position(kraken: KrakenClient, kraken_pair: str, order_type: str,
                    volume: float, leverage: int, fallback_price: float,
-                   allow_market_fallback: bool) -> tuple:
+                   allow_market_fallback: bool, *, receipts=None) -> tuple:
     """
     Open a position, trying the cheap way first.
 
@@ -340,9 +342,15 @@ def enter_position(kraken: KrakenClient, kraken_pair: str, order_type: str,
 
     Returns (average_fill_price, how, filled_volume).
     """
+    def place_order(**kwargs):
+        result = kraken.place_order(**kwargs)
+        if receipts is not None:
+            receipts.append(result)
+        return result
+
     if not USE_MAKER_ENTRY:
-        kraken.place_order(pair=kraken_pair, order_type=order_type,
-                           volume=volume, leverage=leverage, reduce_only=False)
+        place_order(pair=kraken_pair, order_type=order_type,
+                    volume=volume, leverage=leverage, reduce_only=False)
         return fallback_price, 'taker', volume
 
     # Rest the order on our side of the spread so it can't cross (= maker).
@@ -350,16 +358,16 @@ def enter_position(kraken: KrakenClient, kraken_pair: str, order_type: str,
         bid, ask = kraken.get_bid_ask(kraken_pair)
         decimals = kraken.get_pair_decimals(kraken_pair)
         limit_price = round(bid if order_type == 'buy' else ask, decimals)
-        result = kraken.place_order(pair=kraken_pair, order_type=order_type,
-                                    volume=volume, leverage=leverage, reduce_only=False,
-                                    ordertype='limit', price=limit_price, post_only=True)
+        result = place_order(pair=kraken_pair, order_type=order_type,
+                             volume=volume, leverage=leverage, reduce_only=False,
+                             ordertype='limit', price=limit_price, post_only=True)
         txid = result.get('txid', [None])[0]
     except Exception as e:
         print(f"   maker entry failed ({e})")
         if not allow_market_fallback:
             return None, 'maker_failed_skip_taker', 0.0
-        kraken.place_order(pair=kraken_pair, order_type=order_type,
-                           volume=volume, leverage=leverage, reduce_only=False)
+        place_order(pair=kraken_pair, order_type=order_type,
+                    volume=volume, leverage=leverage, reduce_only=False)
         return fallback_price, 'taker', volume
 
     if txid is None:
@@ -391,10 +399,56 @@ def enter_position(kraken: KrakenClient, kraken_pair: str, order_type: str,
             if filled_vol > 0:
                 return limit_price, 'partial_maker_skip_taker', filled_vol
             return None, 'skipped_unfilled_maker', 0.0
-        kraken.place_order(pair=kraken_pair, order_type=order_type,
-                           volume=remaining, leverage=leverage, reduce_only=False)
+        place_order(pair=kraken_pair, order_type=order_type,
+                    volume=remaining, leverage=leverage, reduce_only=False)
     how = 'mixed' if filled_vol > 0 else 'taker'
     return fallback_price, how, volume
+
+
+def confirmed_fill(kraken, txid):
+    """An accepted order can still be unfilled. Only report executed volume."""
+    for attempt in range(3):
+        if attempt:
+            time.sleep(1)
+        try:
+            info = kraken.query_order(txid)
+            volume = float(info.get('vol_exec') or 0)
+            if math.isfinite(volume) and volume > 0:
+                price = float(info.get('price') or 0)
+                return volume, price
+            if info.get('status') in ('closed', 'expired', 'canceled'):
+                return None
+        except Exception:
+            # Never expose credentials, retry a trade or change position state
+            # because a read-only notification check failed.
+            continue
+    print('Could not verify Kraken execution for a trade alert.')
+    return None
+
+
+def send_trade_alerts(kraken, telegram, orders, *, dry_run):
+    """Batch this scan's fills. Keep skips, errors and account details in logs."""
+    if dry_run:
+        return
+    lines = []
+    seen = set()
+    for label, receipts in orders.items():
+        for receipt in receipts:
+            ids = receipt.get('txid') if isinstance(receipt, dict) else None
+            if not isinstance(ids, list) or not ids:
+                print('Missing Kraken order ID for a trade alert.')
+                continue
+            for txid in ids:
+                if not isinstance(txid, str) or not txid or txid in seen:
+                    continue
+                seen.add(txid)
+                fill = confirmed_fill(kraken, txid)
+                if fill:
+                    volume, price = fill
+                    detail = f' at ${price:.10g}' if math.isfinite(price) and price > 0 else ''
+                    lines.append(f'• {escape(label)} · {volume:.10g} units{detail}')
+    if lines:
+        telegram.send('<b>Kraken trade fills</b>\n' + '\n'.join(lines))
 
 
 def main() -> None:
@@ -416,6 +470,7 @@ def main() -> None:
 
     state = load_state()
     actions = []
+    orders = {}
 
     # Fresh data for active symbols plus any legacy open positions we still
     # need to manage after a symbol-set change.
@@ -492,7 +547,8 @@ def main() -> None:
                         f"STATE CLEANUP {symbol}: tracked position was not open on Kraken; "
                         "no close order sent")
                     continue
-                kraken.close_position(kp.kraken_pair, pos['direction'], pos['volume'], LEVERAGE)
+                receipt = kraken.close_position(kp.kraken_pair, pos['direction'], pos['volume'], LEVERAGE)
+                orders[f'CLOSE {symbol}'] = [receipt]
                 exchange_open_pairs.discard(normalize_kraken_pair(kp.kraken_pair))
             # Informational realized P&L (price move x leverage).
             if pos['direction'] == 'long':
@@ -515,7 +571,7 @@ def main() -> None:
     margin_committed_this_run = 0.0
     topup_symbol = ONE_TIME_FULL_MARGIN_SYMBOL
     topup_pos = state['open'].get(topup_symbol) if topup_symbol else None
-    if topup_pos and one_time_full_margin_pending(state, topup_symbol, topup_pos):
+    if not DRY_RUN and topup_pos and one_time_full_margin_pending(state, topup_symbol, topup_pos):
         strategy = strategies.get(topup_symbol)
         df = data_by_symbol.get(topup_symbol)
         kp = pairs.get(topup_symbol)
@@ -551,7 +607,8 @@ def main() -> None:
                 try:
                     entry_price, fill_how, filled_volume = enter_position(
                         kraken, kp.kraken_pair, 'buy', volume, LEVERAGE,
-                        current_price, allow_market_fallback)
+                        current_price, allow_market_fallback,
+                        receipts=orders.setdefault(f'ADD {topup_symbol}', []))
                     if entry_price is None or filled_volume <= 0:
                         actions.append(
                             f"skip one-time full-margin {topup_symbol}: order did not fill"
@@ -701,7 +758,8 @@ def main() -> None:
             if not DRY_RUN:
                 entry_price, fill_how, filled_volume = enter_position(
                     kraken, kp.kraken_pair, order_type, volume, LEVERAGE,
-                    current_price, allow_market_fallback)
+                    current_price, allow_market_fallback,
+                    receipts=orders.setdefault(f'OPEN {symbol} {direction.upper()}', []))
             if entry_price is None or filled_volume <= 0:
                 actions.append(
                     f"skip {symbol}: maker not filled and taker EV too low "
@@ -743,7 +801,6 @@ def main() -> None:
     wins = [t for t in state['closed'] if t.get('pnl_pct', 0) > 0]
     win_rate = (len(wins) / n_closed * 100) if n_closed else 0.0
 
-    header = f"{'🧪 ML DRY-RUN' if DRY_RUN else '💰 ML LIVE'} TRADER"
     body = (f"\nSizing equity: ${sizing_equity:.2f}"
             f"\nFree margin: ${usable_free_margin:.2f}"
             f"\nOpen positions: {len(state['open'])}/{MAX_OPEN}"
@@ -754,8 +811,7 @@ def main() -> None:
         body += "\n\n(no new actions this run)"
 
     print(body.replace('<b>', '').replace('</b>', ''))
-    if actions:
-        telegram.send(f"<b>{header}</b>{body}")
+    send_trade_alerts(kraken, telegram, orders, dry_run=DRY_RUN)
 
 
 def run_forever() -> None:
