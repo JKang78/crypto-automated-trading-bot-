@@ -1,111 +1,62 @@
-name: ML Strategy LIVE Trading (real money)
-
-# ⚠️ THIS PLACES REAL ORDERS ON KRAKEN via ml_live_trade.py.
-# This is now the ONLY scheduled live trading controller. It runs the
-# max-profit ML V2 profile below, selected by portfolio ending-equity tests.
-# Run manually with dry_run=true from GitHub Actions to test safely.
+name: Kraken Pro adaptive spot
 
 on:
   schedule:
-    - cron: '*/15 * * * *'   # every 15 minutes (same cadence as the first bot)
+    - cron: '*/15 * * * *'
   workflow_dispatch:
     inputs:
       dry_run:
-        description: 'Dry-run (true) = no real orders; false = REAL MONEY'
-        required: false
-        default: 'false'
-      strategy:
-        description: 'Strategy profile (v2 or v3)'
-        required: false
-        default: 'v2'
+        description: Read-only account and public market checks
+        type: boolean
+        default: true
 
-# Never run two live trades at once (avoids double orders on overlap).
+permissions:
+  contents: read
+
 concurrency:
   group: ml-live-trade
   cancel-in-progress: false
 
 jobs:
   live-trade:
+    if: github.ref == 'refs/heads/main' && github.run_attempt == 1
     runs-on: ubuntu-latest
     timeout-minutes: 20
-
+    env:
+      OPENBLAS_NUM_THREADS: '1'
+      OMP_NUM_THREADS: '1'
     steps:
-    - name: Checkout code
-      uses: actions/checkout@v4
-
-    - name: Setup Python 3.11
-      uses: actions/setup-python@v4
-      with:
-        python-version: '3.11'
-        cache: 'pip'
-
-    - name: Install dependencies
-      run: |
-        pip install --upgrade pip
-        pip install -r requirements.txt
-
-    # Persist which positions we opened + when to close them.
-    - name: Load live state cache
-      continue-on-error: true
-      uses: actions/cache@v4
-      with:
-        path: ml_live_state.json
-        key: ml-live-state-${{ github.run_number }}
-        restore-keys: |
-          ml-live-state-
-
-    - name: Run ML live trader
-      env:
-        KRAKEN_API_KEY: ${{ secrets.KRAKEN_API_KEY }}
-        KRAKEN_API_SECRET: ${{ secrets.KRAKEN_API_SECRET }}
-        TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-        TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-        ML_LIVE_STRATEGY: ${{ github.event.inputs.strategy || 'v2' }}
-        ML_LIVE_PORTFOLIO: 'six_coin_v2'
-        ML_LIVE_LEVERAGE: '2'
-        ML_LIVE_POSITION_FRACTION: '0.33'
-        ML_LIVE_CONFIDENCE_SIZING: 'false'
-        ML_LIVE_CONFIDENCE_LOW_PROB: '0.65'
-        ML_LIVE_CONFIDENCE_HIGH_PROB: '0.78'
-        ML_LIVE_CONFIDENCE_LOW_FRACTION: '0.33'
-        ML_LIVE_CONFIDENCE_MID_FRACTION: '0.33'
-        ML_LIVE_CONFIDENCE_HIGH_FRACTION: '0.33'
-        ML_LIVE_MARGIN_SAFETY: '1.0'
-        ML_LIVE_ALLOW_MIN_SIZE_BUMP: 'true'
-        ML_LIVE_MAX_OPEN: '3'
-        ML_LIVE_LONG_ONLY: 'true'
-        ML_LIVE_FNG_FEATURES: 'true'
-        ML_LIVE_FNG_FILTER: 'true'
-        ML_LIVE_MAKER_ENTRY: 'true'
-        ML_LIVE_MAKER_WAIT_SEC: '90'
-        # Current Tier-1 spot fees plus the high end of Kraken's dynamic
-        # 0.02%-0.04% margin opening/rollover range.
-        ML_LIVE_MAKER_ENTRY_FEE: '0.0040'
-        ML_LIVE_TAKER_ENTRY_FEE: '0.0080'
-        ML_LIVE_TAKER_EXIT_FEE: '0.0080'
-        ML_LIVE_MARGIN_OPEN_FEE: '0.0004'
-        ML_LIVE_ROLLOVER_FEE_4H: '0.0004'
-        ML_LIVE_ONE_TIME_FULL_MARGIN_SYMBOL: ''
-        ML_LIVE_ONE_TIME_FULL_MARGIN_ENTRY_PRICE: '0'
-        ML_LIVE_ONE_TIME_FULL_MARGIN_UTILIZATION: '0.99'
-        ML_LIVE_DRY_RUN: ${{ github.event.inputs.dry_run || 'false' }}
-      run: |
-        echo "ML LIVE TRADER (strategy=${ML_LIVE_STRATEGY})"
-        echo "Date: $(date)"
-        python ml_live_trade.py
-
-    - name: Save live state cache
-      if: always()
-      continue-on-error: true
-      uses: actions/cache@v4
-      with:
-        path: ml_live_state.json
-        key: ml-live-state-${{ github.run_number }}
-
-    - name: Upload live state artifact
-      if: always()
-      uses: actions/upload-artifact@v4
-      with:
-        name: ml-live-state-${{ github.run_number }}
-        path: ml_live_state.json
-        retention-days: 30
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+      - run: python -m pip install -r requirements.txt
+      - name: UTC policy month
+        id: month
+        run: echo "id=$(date -u +%Y-%m)" >> "$GITHUB_OUTPUT"
+      # Only public, simulated reference balances are cached. Reconstruct spot
+      # holdings from tagged Kraken fills on every run, never from the cache.
+      - uses: actions/cache/restore@v4
+        with:
+          path: adaptive_reference.json
+          key: spot-reference-v1-${{ steps.month.outputs.id }}
+      - name: Scan Kraken spot
+        env:
+          KRAKEN_API_KEY: ${{ secrets.KRAKEN_API_KEY }}
+          KRAKEN_API_SECRET: ${{ secrets.KRAKEN_API_SECRET }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          ADAPTIVE_CAPITAL_USD: ${{ secrets.ADAPTIVE_CAPITAL_USD }}
+          ADAPTIVE_SPOT_LIVE: ${{ vars.ADAPTIVE_SPOT_LIVE }}
+          EXECUTE: ${{ github.event_name == 'schedule' || !inputs.dry_run }}
+        run: |
+          if [[ "$ADAPTIVE_SPOT_LIVE" == true && "$EXECUTE" == true ]]; then
+            python adaptive_spot.py --live
+          elif [[ "$EXECUTE" != true ]]; then
+            python adaptive_spot.py --check
+          else
+            python adaptive_spot.py
+          fi

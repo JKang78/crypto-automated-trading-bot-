@@ -30,22 +30,12 @@ jobs:
         pip install --upgrade pip
         pip install -r requirements.txt
 
-    - name: Restore ML live state
-      continue-on-error: true
-      uses: actions/cache/restore@v4
-      with:
-        path: ml_live_state.json
-        key: portfolio-report-state-${{ github.run_number }}
-        restore-keys: |
-          ml-live-state-
-
     - name: Send weekly portfolio report
       env:
         KRAKEN_API_KEY: ${{ secrets.KRAKEN_API_KEY }}
         KRAKEN_API_SECRET: ${{ secrets.KRAKEN_API_SECRET }}
         TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
         TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-        ML_LIVE_STATE_FILE: 'ml_live_state.json'
         PORTFOLIO_REPORT_TIMEZONE: 'Asia/Seoul'
         PORTFOLIO_REPORT_SYMBOLS: 'BTC-USD,ETH-USD,XRP-USD,ADA-USD,SOL-USD,LINK-USD,DOGE-USD'
         PORTFOLIO_REPORT_SEND_TELEGRAM: 'true'

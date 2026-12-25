@@ -1,0 +1,48 @@
+name: Refresh public monthly strategy
+on:
+  schedule:
+    - cron: '18 0,6,12,18 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: adaptive-spot-monthly
+  cancel-in-progress: false
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main'
+    timeout-minutes: 30
+    env:
+      OPENBLAS_NUM_THREADS: '1'
+      OMP_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: UTC policy month
+        id: month
+        run: echo "id=$(date -u +%Y-%m)" >> "$GITHUB_OUTPUT"
+      - name: Restore current decision
+        id: reference
+        uses: actions/cache/restore@v4
+        with:
+          path: adaptive_reference.json
+          key: spot-reference-v1-${{ steps.month.outputs.id }}
+      - uses: actions/setup-python@v5
+        if: steps.reference.outputs.cache-hit != 'true'
+        with:
+          python-version: '3.11'
+          cache: pip
+      - name: Build from completed public history when needed
+        if: steps.reference.outputs.cache-hit != 'true'
+        run: |
+          python -m pip install -r requirements.txt
+          python adaptive_reference.py --check || python adaptive_reference.py
+          python adaptive_reference.py --check
+      - name: Store validated public decision
+        if: steps.reference.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: adaptive_reference.json
+          key: spot-reference-v1-${{ steps.month.outputs.id }}

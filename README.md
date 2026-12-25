@@ -2,24 +2,24 @@
 
 This repo runs a small Kraken trading setup from GitHub Actions.
 
-Important: this can place real margin orders on Kraken. Use dry-run when testing.
+## Adaptive Kraken Pro spot controller
 
-## What Is Live
+The [scheduled controller](.github/workflows/ml-live-trade.yml) runs
+`adaptive_spot.py`. It requests a scan every 15 minutes. GitHub Actions may
+delay or skip runs. Each scan uses the last closed UTC hour.
 
-### ML V2 Live Trader
+The six-coin model chooses among its entry filters monthly. Every day it
+counts the coins with positive 28-day returns. New spot purchases target 11%
+of strategy equity when at least four rose and 9% otherwise. It allows three
+holdings, skips undersized purchases and never borrows. See
+[operation and recovery](ADAPTIVE_SPOT.md) for account limits, dry runs,
+monthly reference generation and order reconciliation.
 
-File: `ml_live_trade.py`
+### Legacy margin trader (unscheduled)
 
-Workflow: `.github/workflows/ml-live-trade.yml`
-
-Runs every 15 minutes in live mode with real money. This is the only scheduled
-trading controller. For a true always-on VPS/local process, run
-`ml_live_trade.py` with `ML_LIVE_RUN_FOREVER=true`.
-
-**Max-profit profile (current live default):** selected by simulated portfolio
-ending equity, not by win rate. It trades the three symbols that carried the
-backtested dollar returns, skips the Fear & Greed fear bucket, and uses maker
-entries to reduce fees. This is not a guarantee of daily profit.
+The older `ml_live_trade.py` can still submit leveraged trades if started
+directly. Do not run it alongside the spot controller. The following notes
+describe historical margin settings only.
 
 Coins: `XRP-USD, LINK-USD, ADA-USD`.
 
@@ -101,61 +101,30 @@ Do not commit real keys to the repo.
 
 ## Common Commands
 
-Run the ML V2 live trader manually in live mode (real money):
+Check the adaptive controller with no real orders.
 
 ```bash
-gh workflow run ml-live-trade.yml \
-  --repo JKang78/Trading-Bot-V4 \
-  --ref main \
-  -f dry_run=false \
-  -f strategy=v2
-```
-
-Run the ML V2 live trader safely in GitHub dry-run mode (no real orders):
-
-```bash
-gh workflow run ml-live-trade.yml \
-  --repo JKang78/Trading-Bot-V4 \
-  --ref main \
-  -f dry_run=true \
-  -f strategy=v2
+gh workflow run ml-live-trade.yml --ref main -f dry_run=true
 ```
 
 To send an extra portfolio report manually, run
 
 ```bash
 gh workflow run daily-portfolio-report.yml \
-  --repo JKang78/Trading-Bot-V4 \
   --ref main
 ```
 
-Run locally in dry-run mode:
+Check the account in read-only mode locally.
 
 ```bash
 python3 -m venv venv
 venv/bin/pip install -r requirements.txt
-ML_LIVE_DRY_RUN=true venv/bin/python ml_live_trade.py
+venv/bin/python adaptive_spot.py
 ```
 
-Run continuously on a local machine or VPS (real money if `ML_LIVE_DRY_RUN=false`):
+### Legacy research
 
-```bash
-ML_LIVE_RUN_FOREVER=true \
-ML_LIVE_LOOP_INTERVAL_SEC=900 \
-ML_LIVE_DRY_RUN=false \
-venv/bin/python ml_live_trade.py
-```
-
-Run for exactly 24 hours, then exit:
-
-```bash
-ML_LIVE_RUN_FOREVER=true \
-ML_LIVE_MAX_RUNTIME_HOURS=24 \
-ML_LIVE_DRY_RUN=false \
-venv/bin/python ml_live_trade.py
-```
-
-Run the standard ML V2 validation backtest that matches the live profile:
+Run the legacy ML V2 validation backtest.
 
 ```bash
 venv/bin/python ml_strategy_backtest.py \
@@ -211,7 +180,8 @@ venv/bin/python backtest.py \
 ## Main Files
 
 ```text
-ml_live_trade.py                ML V2 live trader (scheduled, real money)
+adaptive_spot.py                Scheduled adaptive Kraken spot controller
+ml_live_trade.py                Legacy ML margin trader (manual only)
 ml_strategy.py                  ML V2/V3 strategy logic
 kraken_bot_v4_advanced.py       old V4 swing bot (manual only)
 research_v2_v3_profitability.py V2/V3 walk-forward fee-sensitivity research
@@ -235,7 +205,7 @@ rl_state.json
 
 GitHub Actions is the scheduled runtime.
 
-The ML V2 live trader (`ml-live-trade.yml`) is the only scheduled trading
-controller and runs every 15 minutes as live by default. The old V4 bot and
-paper-trading workflows can still be run manually, but their automatic schedules
-are paused to avoid two bots trading the same Kraken account at the same time.
+Only `ml-live-trade.yml` schedules exchange execution. The monthly reference
+job handles public data only. The independent six-coin paper comparison
+never receives trading credentials. The weekly Telegram report reads spot
+holdings from the strategy's own Kraken order history.

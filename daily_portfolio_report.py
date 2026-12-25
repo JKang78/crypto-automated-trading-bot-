@@ -16,6 +16,7 @@ from typing import Optional
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from kraken_bot_v4_advanced import Config, KrakenClient, Telegram
+from adaptive_spot import spot_state_rows
 
 
 DEFAULT_SYMBOLS = "BTC-USD,ETH-USD,XRP-USD,ADA-USD,SOL-USD,LINK-USD,DOGE-USD"
@@ -361,7 +362,6 @@ def build_report(config: Config, kraken: KrakenClient) -> tuple[str, dict]:
     positions = open_positions(kraken)
     orders = open_orders(kraken)
 
-    state_file = os.getenv("ML_LIVE_STATE_FILE", "ml_live_state.json")
     symbols_raw = os.getenv("PORTFOLIO_REPORT_SYMBOLS", os.getenv("ML_LIVE_SYMBOLS", DEFAULT_SYMBOLS))
     symbols = [symbol.strip() for symbol in symbols_raw.split(",") if symbol.strip()]
     balance_limit = env_int("PORTFOLIO_REPORT_MAX_BALANCES", 10)
@@ -401,7 +401,7 @@ def build_report(config: Config, kraken: KrakenClient) -> tuple[str, dict]:
         *html_section("Open Kraken Margin Positions", pos_rows),
         *html_section("Balances", bal_rows or ["- None"]),
         *html_section("Open Orders", order_rows(orders)),
-        *html_section("ML Bot State", ml_state_rows(state_file)),
+        *html_section("Adaptive Spot Bot", spot_state_rows(kraken)),
         *html_section("Tracked Markets", market),
     ]
 
